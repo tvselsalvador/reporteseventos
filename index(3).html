@@ -1,0 +1,1202 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TVS Web - Gestión de Eventos y Activaciones</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; overflow-x: hidden; }
+    @keyframes popIn { 0% { transform: scale(0.94); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+    .animate-pop { animation: popIn 0.25s ease-out forwards; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+  <div id="app" class="w-full min-h-screen flex flex-col"></div>
+
+  <script>
+    const LEADS_FOLDER_ID = "1oEkeia2gkADH_du9FuG1WPynJRztwECt";
+    const REPORTS_FOLDER_ID = "1BLVEy7ZfbeeUSO3aI_qVbeWxKwd6T8p5";
+    const DEFAULT_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwlSXqHntp8bfHu1VHfpTNnWnH3lJZQOjS4ExmWxcTAdOzyKPWg7yCPqsGNfBVKOjVNww/exec";
+    const RECOMMENDED_APPS_SCRIPT = "const DEFAULT_REPORTS_FOLDER_ID = '1BLVEy7ZfbeeUSO3aI_qVbeWxKwd6T8p5';\nconst DB_FILE_NAME = 'TVS_Shared_Reports_DB.json';\n\nfunction doGet(e) {\n  return ContentService.createTextOutput(JSON.stringify({\n    status: 'success',\n    message: 'API TVS activa y funcionando'\n  })).setMimeType(ContentService.MimeType.JSON);\n}\n\nfunction getOrCreateDbFile(folderId) {\n  var folder = DriveApp.getFolderById(folderId || DEFAULT_REPORTS_FOLDER_ID);\n  var files = folder.getFilesByName(DB_FILE_NAME);\n  if (files.hasNext()) {\n    return files.next();\n  }\n  return folder.createFile(DB_FILE_NAME, '[]', MimeType.PLAIN_TEXT);\n}\n\nfunction readReportsFromDb(folderId) {\n  var file = getOrCreateDbFile(folderId);\n  var raw = file.getBlob().getDataAsString('UTF-8');\n  try {\n    var parsed = JSON.parse(raw || '[]');\n    return Array.isArray(parsed) ? parsed : [];\n  } catch (err) {\n    return [];\n  }\n}\n\nfunction doPost(e) {\n  var lock = LockService.getScriptLock();\n  try {\n    var body = JSON.parse(e.postData.contents);\n    var action = body.action || 'uploadFile';\n    var folderId = body.folderId || body.folder || DEFAULT_REPORTS_FOLDER_ID;\n\n    if (action === 'ping') {\n      return ContentService.createTextOutput(JSON.stringify({\n        status: 'success',\n        message: 'Conexión verificada correctamente con Google Drive'\n      })).setMimeType(ContentService.MimeType.JSON);\n    }\n\n    // Leer todos los informes compartidos\n    if (action === 'getReports') {\n      var list = readReportsFromDb(folderId);\n      return ContentService.createTextOutput(JSON.stringify({\n        status: 'success',\n        reports: list\n      })).setMimeType(ContentService.MimeType.JSON);\n    }\n\n    // Guardar o actualizar un informe en la nube compartida (seguro para múltiples usuarios)\n    if (action === 'saveReport') {\n      lock.waitLock(15000);\n      var report = body.report;\n      if (!report || !report.id) {\n        return ContentService.createTextOutput(JSON.stringify({\n          status: 'error',\n          message: 'Datos de informe inválidos'\n        })).setMimeType(ContentService.MimeType.JSON);\n      }\n      var reports = readReportsFromDb(folderId);\n      var idx = -1;\n      for (var i = 0; i < reports.length; i++) {\n        if (String(reports[i].id) === String(report.id)) {\n          idx = i;\n          break;\n        }\n      }\n      if (idx >= 0) {\n        reports[idx] = report;\n      } else {\n        reports.unshift(report);\n      }\n      var file = getOrCreateDbFile(folderId);\n      file.setContent(JSON.stringify(reports));\n      return ContentService.createTextOutput(JSON.stringify({\n        status: 'success',\n        reports: reports\n      })).setMimeType(ContentService.MimeType.JSON);\n    }\n\n    // Eliminar un informe de la base compartida\n    if (action === 'deleteReport') {\n      lock.waitLock(15000);\n      var targetId = String(body.reportId || '');\n      var current = readReportsFromDb(folderId);\n      var filtered = current.filter(function(r) { return String(r.id) !== targetId; });\n      var dbFile = getOrCreateDbFile(folderId);\n      dbFile.setContent(JSON.stringify(filtered));\n      return ContentService.createTextOutput(JSON.stringify({\n        status: 'success',\n        reports: filtered\n      })).setMimeType(ContentService.MimeType.JSON);\n    }\n\n    // Subir archivos (PDFs o Leads) a la carpeta de Google Drive correspondiente\n    var base64Data = body.base64Data || body.base64 || body.data || body.file;\n    var mimeType = body.mimeType || body.type || 'application/octet-stream';\n    var fileName = body.fileName || body.filename || body.name || ('archivo_' + Date.now());\n\n    if (!base64Data) {\n      return ContentService.createTextOutput(JSON.stringify({\n        status: 'error',\n        message: 'No se recibieron datos de archivo'\n      })).setMimeType(ContentService.MimeType.JSON);\n    }\n\n    var folder = DriveApp.getFolderById(folderId);\n    var decoded = Utilities.base64Decode(base64Data);\n    var blob = Utilities.newBlob(decoded, mimeType, fileName);\n    var created = folder.createFile(blob);\n\n    return ContentService.createTextOutput(JSON.stringify({\n      status: 'success',\n      fileId: created.getId(),\n      url: created.getUrl()\n    })).setMimeType(ContentService.MimeType.JSON);\n  } catch (err) {\n    return ContentService.createTextOutput(JSON.stringify({\n      status: 'error',\n      message: err.toString()\n    })).setMimeType(ContentService.MimeType.JSON);\n  } finally {\n    try { lock.releaseLock(); } catch (e2) {}\n  }\n}";
+
+    // Si hay URL preconfigurada al exportar para GitHub, aplicarla automáticamente para todos los visitantes
+    if (DEFAULT_SCRIPT_URL) {
+      localStorage.setItem('tvs_script_url', DEFAULT_SCRIPT_URL);
+    }
+
+    const defaultDesglose = () => ({
+      leads: '',
+      motosVendidasVenta: '',
+      ticketPromedio: '',
+      motosVendidasRoi: ''
+    });
+
+    const state = {
+      view: localStorage.getItem('tvs_username') ? 'home' : 'welcome',
+      userName: localStorage.getItem('tvs_username') || '',
+      nameInput: '',
+      reports: JSON.parse(localStorage.getItem('tvs_reports') || '[]'),
+      cloudStatus: 'idle', // idle | loading | connected | offline
+      isSavingReport: false,
+      searchQuery: '',
+      toast: null,
+      pdfSuccess: null,
+      editingId: null,
+      activeType: 'event',
+      showConfig: false,
+      showScriptCode: false,
+      isTestingScript: false,
+      scriptUrlInput: localStorage.getItem('tvs_script_url') || DEFAULT_SCRIPT_URL || '',
+      savedSections: {},
+      justSavedSection: null,
+      hasPromos: false,
+      formData: {
+        title: '',
+        inversion: [{ type: '', monto: '' }],
+        desglose: defaultDesglose(),
+        address: '',
+        objective: '',
+        leadsFileName: '',
+        prospectsCount: '',
+        social: { post: '', fb: '', ig: '' },
+        belongsTo: '',
+        promoEnviados: [],
+        promoEntregados: [],
+        asesores: { supervisor: '', list: [''] },
+        comments: ''
+      }
+    };
+
+    function calculateEventBreakdown(totalInversion, desglose) {
+      const d = desglose || {};
+      const inv = Number(totalInversion) || 0;
+      const leadsNum = parseFloat(d.leads) || 0;
+      const motosVentaNum = parseFloat(d.motosVendidasVenta) || 0;
+      const ticketPromNum = parseFloat(d.ticketPromedio) || 0;
+      const motosRoiNum = parseFloat(d.motosVendidasRoi) || 0;
+
+      const costoPorLead = leadsNum > 0 ? inv / leadsNum : 0;
+      const costoPorVenta = motosVentaNum > 0 ? inv / motosVentaNum : 0;
+      const ingresosRoi = ticketPromNum * motosRoiNum;
+      const hasRoiInputs =
+        String(d.ticketPromedio ?? '').trim() !== '' ||
+        String(d.motosVendidasRoi ?? '').trim() !== '';
+      const retornoInversionPct = inv > 0 && hasRoiInputs ? ingresosRoi / inv : 0;
+
+      return {
+        inv,
+        leadsNum,
+        motosVentaNum,
+        ticketPromNum,
+        motosRoiNum,
+        costoPorLead,
+        costoPorVenta,
+        ingresosRoi,
+        retornoInversionPct
+      };
+    }
+
+    function updateDesgloseDisplays() {
+      const totalInv = (state.formData.inversion || []).reduce((a, c) => a + (parseFloat(c.monto) || 0), 0);
+      const calc = calculateEventBreakdown(totalInv, state.formData.desglose || {});
+      const setVal = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) {
+          if (el.tagName === 'INPUT') el.value = text;
+          else el.innerText = text;
+        }
+      };
+      setVal('inv-total-lbl', '$' + totalInv.toFixed(2));
+      setVal('desg-inv-cpl', '$' + calc.inv.toFixed(2));
+      setVal('desg-res-cpl', '$' + calc.costoPorLead.toFixed(2));
+      setVal('desg-inv-cpv', '$' + calc.inv.toFixed(2));
+      setVal('desg-res-cpv', '$' + calc.costoPorVenta.toFixed(2));
+      setVal('desg-res-ingresos', '$' + calc.ingresosRoi.toFixed(2));
+      setVal('desg-inv-roi', '$' + calc.inv.toFixed(2));
+      setVal('desg-res-roi', calc.retornoInversionPct.toFixed(1) + '%');
+    }
+
+    function onInversionMontoInput(idx, val) {
+      state.formData.inversion[idx].monto = val;
+      updateDesgloseDisplays();
+    }
+
+    function updateDesgloseField(key, val) {
+      if (!state.formData.desglose) state.formData.desglose = defaultDesglose();
+      state.formData.desglose[key] = val;
+      updateDesgloseDisplays();
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      state.toast = msg;
+      render();
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        state.toast = null;
+        render();
+      }, 4500);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function getScriptUrl() {
+      const rawUrl = localStorage.getItem('tvs_script_url') || state.scriptUrlInput || DEFAULT_SCRIPT_URL || '';
+      return rawUrl.trim();
+    }
+
+    async function callAppsScript(payload) {
+      const url = getScriptUrl();
+      if (!url) {
+        return { ok: false, missingUrl: true, error: "No hay una URL de Apps Script configurada." };
+      }
+
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          redirect: 'follow',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload)
+        });
+
+        const text = await res.text();
+        try {
+          const data = JSON.parse(text);
+          const explicitError = data.status === 'error' || data.success === false || data.ok === false || Boolean(data.error);
+          if (explicitError) {
+            return { ok: false, error: data.message || data.error || "El script devolvió un error." };
+          }
+          return { ok: true, data: data, fileUrl: data.url || null };
+        } catch (e) {
+          if (text.includes('<!DOCTYPE html>') || text.includes('Exception:') || text.includes('TypeError:')) {
+            return {
+              ok: false,
+              error: "Google Apps Script devolvió HTML en lugar de JSON. Verifica que esté implementado como 'Aplicación web' con acceso para 'Cualquier persona'."
+            };
+          }
+          return res.ok ? { ok: true, data: {} } : { ok: false, error: "Error HTTP " + res.status };
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: "Error de conexión con Apps Script. Verifica tu internet y que la URL termine en /exec."
+        };
+      }
+    }
+
+    async function uploadToDriveFolder({ targetFolderId, base64Data, mimeType, fileName, action = 'uploadFile' }) {
+      return callAppsScript({
+        action,
+        folderId: targetFolderId,
+        folder: targetFolderId,
+        base64Data,
+        base64: base64Data,
+        data: base64Data,
+        file: base64Data,
+        mimeType,
+        type: mimeType,
+        fileName,
+        filename: fileName,
+        name: fileName
+      });
+    }
+
+    async function fetchSharedReports(silent = false) {
+      const url = getScriptUrl();
+      if (!url) {
+        state.cloudStatus = 'offline';
+        return;
+      }
+      state.cloudStatus = 'loading';
+      if (!silent) render();
+      const res = await callAppsScript({
+        action: 'getReports',
+        folderId: REPORTS_FOLDER_ID
+      });
+      if (res.ok && res.data && Array.isArray(res.data.reports)) {
+        state.reports = res.data.reports;
+        localStorage.setItem('tvs_reports', JSON.stringify(state.reports));
+        state.cloudStatus = 'connected';
+        render();
+      } else {
+        state.cloudStatus = 'offline';
+        if (!silent && res.error) showToast("Modo local: " + res.error);
+        render();
+      }
+    }
+
+    function createValidPdfBase64(rep) {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        throw new Error("Librería jsPDF aún cargando. Verifica tu conexión e intenta de nuevo.");
+      }
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF('p', 'pt', 'letter');
+
+      const pageWidth = 612;
+      const pageHeight = 792;
+      const margin = 26;
+      const innerLeft = 40;
+      const innerRight = pageWidth - 40;
+      const contentWidth = innerRight - innerLeft;
+
+      const NAVY = [0, 39, 104];
+      const RED = [227, 24, 55];
+      const DARK_TEXT = [30, 41, 59];
+      const MUTED_TEXT = [100, 116, 139];
+      const LIGHT_BG = [248, 250, 252];
+      const SOFT_BLUE = [239, 246, 255];
+      const BORDER_GRAY = [203, 213, 225];
+
+      const isEvent = rep.type === 'event';
+      const tipoLabel = isEvent ? 'EVENTO' : 'ACTIVACIÓN';
+      const fechaEmision = new Date().toLocaleDateString('es-SV', { year: 'numeric', month: 'long', day: 'numeric' });
+      const codigoInforme = 'TVS-' + (isEvent ? 'EVT' : 'ACT') + '-' + String(rep.id || Date.now()).slice(-6);
+      const responsableRegistro = rep.generatedBy || rep.createdBy || localStorage.getItem('tvs_username') || 'Ejecutivo TVS';
+
+      const drawOuterFrame = () => {
+        doc.setLineWidth(1.5);
+        doc.setDrawColor(...NAVY);
+        doc.rect(margin, margin, pageWidth - margin * 2, pageHeight - margin * 2);
+      };
+
+      drawOuterFrame();
+
+      doc.setFillColor(...NAVY);
+      doc.rect(margin, margin, pageWidth - margin * 2, 74, 'F');
+      doc.setFillColor(...RED);
+      doc.rect(margin, margin + 74, pageWidth - margin * 2, 4, 'F');
+
+      doc.setTextColor(191, 219, 254);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.text('REPORTE OFICIAL DE GESTIÓN EN CAMPO • TVS EL SALVADOR', innerLeft, margin + 22);
+
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(16);
+      doc.text('INFORME DETALLADO DE ' + tipoLabel, innerLeft, margin + 43);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(226, 232, 240);
+      doc.text('Código: ' + codigoInforme + '   |   Elaborado por: ' + responsableRegistro, innerLeft, margin + 60);
+
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(innerRight - 135, margin + 15, 135, 44, 4, 4, 'F');
+      doc.setTextColor(...MUTED_TEXT);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.text('FECHA DE EMISIÓN', innerRight - 125, margin + 30);
+      doc.setTextColor(...NAVY);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text(fechaEmision, innerRight - 125, margin + 45);
+
+      let y = margin + 96;
+
+      const validInversion = (rep.inversion || []).filter(i => (i.type && i.type.trim() !== '') || (i.monto && String(i.monto).trim() !== ''));
+      const totalInversion = validInversion.reduce((acc, curr) => acc + (parseFloat(curr.monto) || 0), 0);
+      const fbReactions = parseInt(rep.social?.fb, 10) || 0;
+      const igReactions = parseInt(rep.social?.ig, 10) || 0;
+      const totalInteractions = fbReactions + igReactions;
+      const validEnviados = (rep.promoEnviados || []).filter(p => (p.type && p.type.trim() !== '') || (p.qty && String(p.qty).trim() !== ''));
+      const validEntregados = (rep.promoEntregados || []).filter(p => (p.type && p.type.trim() !== '') || (p.qty && String(p.qty).trim() !== ''));
+      const totalEnviadosUnits = validEnviados.reduce((acc, p) => acc + (parseInt(p.qty, 10) || 0), 0);
+      const totalEntregadosUnits = validEntregados.reduce((acc, p) => acc + (parseInt(p.qty, 10) || 0), 0);
+      const validAsesores = (rep.asesores?.list || []).filter(a => a && a.trim() !== '');
+
+      const cardGap = 8;
+      const cardW = (contentWidth - cardGap * 3) / 4;
+      const cardH = 48;
+      const kpis = [
+        { label: 'INVERSIÓN TOTAL', value: '$' + totalInversion.toFixed(2), sub: validInversion.length + ' rubro(s)' },
+        { label: 'INTERACCIONES', value: String(totalInteractions), sub: 'FB: ' + fbReactions + ' • IG: ' + igReactions },
+        { label: 'PROMOCIONALES', value: totalEntregadosUnits + ' entreg.', sub: 'Enviados: ' + totalEnviadosUnits + ' unid.' },
+        { label: 'EQUIPO ASIGNADO', value: validAsesores.length + ' asesor(es)', sub: rep.asesores?.supervisor ? 'Con supervisor' : 'Sin supervisor' }
+      ];
+
+      kpis.forEach((kpi, idx) => {
+        const cx = innerLeft + idx * (cardW + cardGap);
+        doc.setFillColor(...SOFT_BLUE);
+        doc.setDrawColor(...BORDER_GRAY);
+        doc.setLineWidth(0.7);
+        doc.roundedRect(cx, y, cardW, cardH, 4, 4, 'FD');
+        doc.setFillColor(...NAVY);
+        doc.rect(cx, y, 3, cardH, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7);
+        doc.setTextColor(...MUTED_TEXT);
+        doc.text(kpi.label, cx + 9, y + 14);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11.5);
+        doc.setTextColor(...NAVY);
+        doc.text(kpi.value, cx + 9, y + 30);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        doc.setTextColor(...DARK_TEXT);
+        doc.text(kpi.sub, cx + 9, y + 41);
+      });
+
+      y += cardH + 18;
+
+      const ensureSpace = (neededHeight) => {
+        if (y + neededHeight > pageHeight - 55) {
+          doc.addPage();
+          drawOuterFrame();
+          y = 48;
+        }
+      };
+
+      const drawSectionHeader = (number, title, description) => {
+        ensureSpace(58);
+        doc.setFillColor(...NAVY);
+        doc.roundedRect(innerLeft, y, contentWidth, 22, 3, 3, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text(number + '. ' + title, innerLeft + 10, y + 14.5);
+        y += 26;
+        if (description) {
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(8.5);
+          doc.setTextColor(...MUTED_TEXT);
+          const descLines = doc.splitTextToSize(description, contentWidth);
+          doc.text(descLines, innerLeft, y + 8);
+          y += descLines.length * 11 + 6;
+        }
+      };
+
+      const drawStructuredTable = ({ head, body, foot, columnStyles }) => {
+        if (typeof doc.autoTable === 'function') {
+          doc.autoTable({
+            startY: y,
+            head: head ? [head] : undefined,
+            body,
+            foot: foot ? [foot] : undefined,
+            theme: 'grid',
+            margin: { left: innerLeft, right: innerLeft, top: 45, bottom: 52 },
+            styles: { font: 'helvetica', fontSize: 9, cellPadding: 6, textColor: DARK_TEXT, lineColor: BORDER_GRAY, lineWidth: 0.6, overflow: 'linebreak', valign: 'middle' },
+            headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8.5 },
+            footStyles: { fillColor: SOFT_BLUE, textColor: NAVY, fontStyle: 'bold', fontSize: 9.5 },
+            alternateRowStyles: { fillColor: LIGHT_BG },
+            columnStyles: columnStyles || {},
+            didDrawPage: () => { drawOuterFrame(); }
+          });
+          y = (doc.lastAutoTable ? doc.lastAutoTable.finalY : y + 40) + 16;
+        }
+      };
+
+      drawSectionHeader('1', 'INFORMACIÓN GENERAL Y CONTEXTO DE LA ACTIVIDAD', 'Identificación operativa, ubicación geográfica, unidad responsable y objetivo estratégico establecido para la ejecución.');
+      const leadsStatusText = rep.leadsFileName ? 'Archivo cargado en Drive: "' + rep.leadsFileName + '"' : 'Registro digital / Sin archivo adicional adjunto en esta sesión';
+      const prospectsText = (rep.prospectsCount !== undefined && String(rep.prospectsCount).trim() !== '') ? (String(rep.prospectsCount).trim() + ' prospecto(s)') : 'No registrado';
+      drawStructuredTable({
+        head: ['Parámetro / Campo', 'Detalle Registrado'],
+        body: [
+          ['Nombre de la Actividad', rep.title && rep.title.trim() ? rep.title.trim() : 'No especificado'],
+          ['Modalidad de Ejecución', isEvent ? 'Evento Oficial / Experiencia de Marca' : 'Activación BTL / Punto de Venta'],
+          ['Lugar y Ubicación Exacta', rep.address && rep.address.trim() ? rep.address.trim() : 'No especificada'],
+          ['Unidad / Área Responsable', rep.belongsTo && rep.belongsTo.trim() ? rep.belongsTo.trim() : 'No especificada'],
+          ['Objetivo Estratégico', rep.objective && rep.objective.trim() ? rep.objective.trim() : 'No se detalló un objetivo específico.'],
+          ['Gestión de Leads Generados', leadsStatusText],
+          ['Número de Prospectos', prospectsText]
+        ],
+        columnStyles: {
+          0: { cellWidth: 175, fontStyle: 'bold', fillColor: [241, 245, 249], textColor: NAVY },
+          1: { cellWidth: contentWidth - 175 }
+        }
+      });
+
+      drawSectionHeader('2', 'DESGLOSE PRESUPUESTARIO E INVERSIÓN EJECUTADA', 'Detalle de los rubros financieros asignados a la actividad y el consolidado total invertido en dólares estadounidenses (USD).');
+      if (validInversion.length > 0) {
+        drawStructuredTable({
+          head: ['N°', 'Concepto / Tipo de Rubro', 'Descripción del Gasto', 'Monto (USD)'],
+          body: validInversion.map((item, idx) => [
+            String(idx + 1),
+            item.type && item.type.trim() ? item.type.trim() : 'Rubro general',
+            'Inversión ejecutada para ' + (isEvent ? 'el evento' : 'la activación'),
+            '$' + (parseFloat(item.monto) || 0).toFixed(2)
+          ]),
+          foot: ['', 'INVERSIÓN TOTAL CONSOLIDADA', validInversion.length + ' rubro(s)', '$' + totalInversion.toFixed(2) + ' USD'],
+          columnStyles: {
+            0: { cellWidth: 32, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 190, fontStyle: 'bold' },
+            2: { cellWidth: contentWidth - 317 },
+            3: { cellWidth: 95, halign: 'right', fontStyle: 'bold' }
+          }
+        });
+      } else {
+        drawStructuredTable({
+          head: ['Estado Presupuestario', 'Detalle'],
+          body: [['Sin inversión registrada', 'No se reportaron gastos o rubros económicos para esta actividad ($0.00 USD).']],
+          columnStyles: { 0: { cellWidth: 175, fontStyle: 'bold', textColor: NAVY }, 1: { cellWidth: contentWidth - 175 } }
+        });
+      }
+
+      // Resumen de Desglose financiero (solo para Eventos, debajo de Inversión)
+      if (isEvent) {
+        const calc = calculateEventBreakdown(totalInversion, rep.desglose || {});
+        ensureSpace(125);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(...NAVY);
+        doc.text('RESUMEN DE DESGLOSE Y RETORNO DE INVERSIÓN (ROI)', innerLeft, y);
+        y += 8;
+
+        drawStructuredTable({
+          head: ['Indicador de Desglose', 'Referencia de Cálculo', 'Resultado'],
+          body: [
+            ['Costo por lead', 'Inversión: $' + calc.inv.toFixed(2) + ' ÷ ' + calc.leadsNum + ' lead(s)', '$' + calc.costoPorLead.toFixed(2) + ' USD'],
+            ['Costo por venta', 'Inversión: $' + calc.inv.toFixed(2) + ' ÷ ' + calc.motosVentaNum + ' moto(s) vendida(s)', '$' + calc.costoPorVenta.toFixed(2) + ' USD'],
+            ['Ingresos estimados (ROI)', 'Ticket prom.: $' + calc.ticketPromNum.toFixed(2) + ' × ' + calc.motosRoiNum + ' moto(s) vendida(s)', '$' + calc.ingresosRoi.toFixed(2) + ' USD']
+          ],
+          foot: [
+            'RETORNO DE LA INVERSIÓN (ROI)',
+            'Total ventas: $' + calc.ingresosRoi.toFixed(2) + ' ÷ Inversión: $' + calc.inv.toFixed(2),
+            calc.retornoInversionPct.toFixed(1) + '%'
+          ],
+          columnStyles: {
+            0: { cellWidth: 165, fontStyle: 'bold', textColor: NAVY },
+            1: { cellWidth: contentWidth - 265 },
+            2: { cellWidth: 100, halign: 'right', fontStyle: 'bold' }
+          }
+        });
+      }
+
+      drawSectionHeader('3', 'ALCANCE DIGITAL E INTERACCIONES EN REDES SOCIALES', 'Evaluación de la visibilidad digital y nivel de respuesta obtenido en las plataformas sociales oficiales.');
+      const fbPct = totalInteractions > 0 ? ((fbReactions / totalInteractions) * 100).toFixed(1) + '%' : '0%';
+      const igPct = totalInteractions > 0 ? ((igReactions / totalInteractions) * 100).toFixed(1) + '%' : '0%';
+      drawStructuredTable({
+        head: ['Canal / Métrica Digital', 'Resultado / Enlace', 'Participación'],
+        body: [
+          ['Publicación Oficial (Facebook)', rep.social?.post && rep.social.post.trim() ? rep.social.post.trim() : 'No se adjuntó enlace de publicación', 'Referencia'],
+          ['Reacciones en Facebook', fbReactions + ' reacciones registradas', fbPct],
+          ['Reacciones en Instagram', igReactions + ' reacciones registradas', igPct]
+        ],
+        foot: ['TOTAL INTERACCIONES DIGITALES', totalInteractions + ' interacciones consolidadas', '100%'],
+        columnStyles: {
+          0: { cellWidth: 175, fontStyle: 'bold' },
+          1: { cellWidth: contentWidth - 255 },
+          2: { cellWidth: 80, halign: 'center', fontStyle: 'bold' }
+        }
+      });
+
+      drawSectionHeader('4', 'EQUIPO COMERCIAL Y SUPERVISIÓN EN CAMPO', 'Estructura del personal asignado para la supervisión operativa y atención comercial durante la jornada.');
+      const teamRows = [['Supervisor a Cargo', rep.asesores?.supervisor && rep.asesores.supervisor.trim() ? rep.asesores.supervisor.trim() : 'No se asignó supervisor']];
+      if (validAsesores.length > 0) {
+        validAsesores.forEach((asesor, idx) => teamRows.push(['Asesor Comercial #' + (idx + 1), asesor.trim()]));
+      } else {
+        teamRows.push(['Asesores Asignados', 'No se registraron asesores individuales en el reporte.']);
+      }
+      drawStructuredTable({
+        head: ['Rol en la Actividad', 'Nombre Completo del Responsable'],
+        body: teamRows,
+        columnStyles: { 0: { cellWidth: 175, fontStyle: 'bold', textColor: NAVY }, 1: { cellWidth: contentWidth - 175 } }
+      });
+
+      drawSectionHeader('5', 'CONTROL E INVENTARIO DE MATERIAL PROMOCIONAL', 'Trazabilidad de artículos promocionales despachados hacia el punto y entregados directamente a los asistentes.');
+      const promoRows = [[
+        'Despacho de Promocionales',
+        validEnviados.length > 0 ? 'SÍ — Se enviaron promocionales a la actividad' : 'NO — No se registró envío previo de promocionales',
+        validEnviados.length > 0 ? totalEnviadosUnits + ' unid.' : '0 unid.'
+      ]];
+      validEnviados.forEach((p, idx) => promoRows.push(['Enviado #' + (idx + 1), p.type && p.type.trim() ? p.type.trim() : 'Artículo promocional', (parseInt(p.qty, 10) || 0) + ' unid.']));
+      if (validEntregados.length > 0) {
+        validEntregados.forEach((p, idx) => promoRows.push(['Entregado al Público #' + (idx + 1), p.type && p.type.trim() ? p.type.trim() : 'Artículo entregado', (parseInt(p.qty, 10) || 0) + ' unid.']));
+      } else {
+        promoRows.push(['Promocionales Entregados', 'No se registraron entregas de artículos promocionales al público.', '0 unid.']);
+      }
+      drawStructuredTable({
+        head: ['Clasificación', 'Descripción del Artículo Promocional', 'Cantidad'],
+        body: promoRows,
+        foot: ['RESUMEN DE PROMOCIONALES', 'Enviados: ' + totalEnviadosUnits + ' unid. | Entregados: ' + totalEntregadosUnits + ' unid.', totalEntregadosUnits + ' entreg.'],
+        columnStyles: { 0: { cellWidth: 165, fontStyle: 'bold' }, 1: { cellWidth: contentWidth - 245 }, 2: { cellWidth: 80, halign: 'right', fontStyle: 'bold' } }
+      });
+
+      drawSectionHeader('6', 'OBSERVACIONES, HALLAZGOS Y COMENTARIOS GENERALES', 'Conclusiones cualitativas de la jornada, comportamiento de afluencia, oportunidades detectadas y notas finales.');
+      const commentText = rep.comments && rep.comments.trim() ? rep.comments.trim() : 'Sin observaciones adicionales registradas para esta actividad.';
+      if (typeof doc.autoTable === 'function') {
+        doc.autoTable({
+          startY: y,
+          body: [[commentText]],
+          theme: 'grid',
+          margin: { left: innerLeft, right: innerLeft, top: 45, bottom: 52 },
+          styles: {
+            font: 'helvetica',
+            fontStyle: 'normal',
+            fontSize: 9.5,
+            cellPadding: 12,
+            textColor: DARK_TEXT,
+            fillColor: LIGHT_BG,
+            lineColor: BORDER_GRAY,
+            lineWidth: 0.8,
+            overflow: 'linebreak',
+            valign: 'top',
+            minCellHeight: 48
+          },
+          columnStyles: { 0: { cellWidth: contentWidth } },
+          didDrawPage: () => { drawOuterFrame(); }
+        });
+        y = (doc.lastAutoTable ? doc.lastAutoTable.finalY : y + 54) + 48;
+      }
+
+      ensureSpace(75);
+      const sigWidth = 195;
+      const leftSigX = innerLeft + 20;
+      const rightSigX = innerRight - sigWidth - 20;
+      doc.setDrawColor(...NAVY);
+      doc.setLineWidth(1);
+      doc.line(leftSigX, y, leftSigX + sigWidth, y);
+      doc.line(rightSigX, y, rightSigX + sigWidth, y);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(...NAVY);
+      doc.text(responsableRegistro, leftSigX + sigWidth / 2, y + 14, { align: 'center' });
+      doc.text('Alejandro Cartagena', rightSigX + sigWidth / 2, y + 14, { align: 'center' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(...MUTED_TEXT);
+      doc.text('Elaborado y Reportado por', leftSigX + sigWidth / 2, y + 26, { align: 'center' });
+      doc.text('Supervisión y Aprobación', rightSigX + sigWidth / 2, y + 26, { align: 'center' });
+
+      const totalPages = doc.internal.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(...MUTED_TEXT);
+        doc.text('TVS Motor El Salvador • Informe Oficial (' + codigoInforme + ') • Respaldo Digital en Google Drive', innerLeft, pageHeight - 33);
+        doc.setFont('helvetica', 'bold');
+        doc.text('Página ' + p + ' de ' + totalPages, innerRight, pageHeight - 33, { align: 'right' });
+      }
+
+      return doc.output('datauristring').split(',')[1];
+    }
+
+    function goView(v) {
+      state.view = v;
+      state.searchQuery = '';
+      render();
+      window.scrollTo(0, 0);
+      if (v === 'history_events' || v === 'history_activations' || v === 'home') {
+        fetchSharedReports(true);
+      }
+    }
+
+    function submitWelcome() {
+      if (state.nameInput.trim()) {
+        localStorage.setItem('tvs_username', state.nameInput.trim());
+        state.userName = state.nameInput.trim();
+        state.view = 'home';
+        render();
+        fetchSharedReports(true);
+      }
+    }
+
+    function saveConfigUrl() {
+      localStorage.setItem('tvs_script_url', state.scriptUrlInput.trim());
+      state.showConfig = false;
+      showToast('URL Guardada');
+      fetchSharedReports(false);
+    }
+
+    function copyAppsScript() {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(RECOMMENDED_APPS_SCRIPT);
+        showToast('Código de Apps Script copiado');
+      }
+    }
+
+    function resetForm(type) {
+      state.activeType = type;
+      state.formData = {
+        title: '',
+        inversion: [{ type: '', monto: '' }],
+        desglose: defaultDesglose(),
+        address: '',
+        objective: '',
+        leadsFileName: '',
+        prospectsCount: '',
+        social: { post: '', fb: '', ig: '' },
+        belongsTo: '',
+        promoEnviados: [],
+        promoEntregados: [],
+        asesores: { supervisor: '', list: [''] },
+        comments: ''
+      };
+      state.savedSections = {};
+      state.editingId = null;
+      state.hasPromos = false;
+      state.view = 'form';
+      render();
+      window.scrollTo(0, 0);
+    }
+
+    function editReport(id) {
+      const rep = state.reports.find(r => String(r.id) === String(id));
+      if (!rep) return;
+      state.activeType = rep.type;
+      state.formData = JSON.parse(JSON.stringify(rep));
+      if (state.formData.prospectsCount === undefined) state.formData.prospectsCount = '';
+      state.formData.desglose = Object.assign(defaultDesglose(), state.formData.desglose || {});
+      state.hasPromos = (rep.promoEnviados && rep.promoEnviados.length > 0);
+      state.savedSections = {
+        title: true, inversion: true, desglose: true, address: true, objective: true,
+        leads: true, prospectsCount: true, social: true, belongsTo: true, promos: true,
+        asesores: true, comments: true
+      };
+      state.editingId = rep.id;
+      state.view = 'form';
+      render();
+      window.scrollTo(0, 0);
+    }
+
+    async function deleteReport(id) {
+      const updated = state.reports.filter(r => String(r.id) !== String(id));
+      state.reports = updated;
+      localStorage.setItem('tvs_reports', JSON.stringify(updated));
+      render();
+      if (getScriptUrl()) {
+        showToast("Eliminando de la nube compartida...");
+        const res = await callAppsScript({
+          action: 'deleteReport',
+          folderId: REPORTS_FOLDER_ID,
+          reportId: id
+        });
+        if (res.ok && res.data && Array.isArray(res.data.reports)) {
+          state.reports = res.data.reports;
+          localStorage.setItem('tvs_reports', JSON.stringify(state.reports));
+          showToast("Informe eliminado para todos");
+        } else {
+          showToast("Eliminado localmente (revisa tu script para borrar en nube)");
+        }
+      } else {
+        showToast("Informe eliminado");
+      }
+    }
+
+    async function saveReport() {
+      if (state.isSavingReport) return;
+      state.isSavingReport = true;
+      render();
+
+      const newRep = {
+        ...state.formData,
+        type: state.activeType,
+        id: state.editingId || Date.now(),
+        createdBy: state.formData.createdBy || state.userName || 'Ejecutivo TVS',
+        updatedAt: new Date().toISOString()
+      };
+
+      const localUpdated = state.editingId
+        ? state.reports.map(r => String(r.id) === String(state.editingId) ? newRep : r)
+        : [newRep, ...state.reports];
+      state.reports = localUpdated;
+      localStorage.setItem('tvs_reports', JSON.stringify(localUpdated));
+
+      if (getScriptUrl()) {
+        showToast("Guardando informe en la nube compartida...");
+        const res = await callAppsScript({
+          action: 'saveReport',
+          folderId: REPORTS_FOLDER_ID,
+          report: newRep
+        });
+        if (res.ok && res.data && Array.isArray(res.data.reports)) {
+          state.reports = res.data.reports;
+          localStorage.setItem('tvs_reports', JSON.stringify(state.reports));
+          state.cloudStatus = 'connected';
+          showToast(state.editingId ? "Informe actualizado para todos" : "Informe guardado y visible para todos");
+        } else {
+          showToast("Guardado en este dispositivo. Actualiza tu Apps Script para compartirlo en la nube.");
+        }
+      } else {
+        showToast(state.editingId ? "Informe actualizado" : "Informe generado");
+      }
+
+      state.isSavingReport = false;
+      state.view = 'home';
+      render();
+    }
+
+    async function generatePdfForReport(id) {
+      const rep = state.reports.find(r => String(r.id) === String(id));
+      if (!rep) return;
+
+      if (!getScriptUrl()) {
+        showToast("Configura primero tu URL de Google Apps Script");
+        state.showConfig = true;
+        render();
+        return;
+      }
+
+      try {
+        showToast("Generando PDF estructurado...");
+        const pdfBase64 = createValidPdfBase64({ ...rep, generatedBy: state.userName || rep.createdBy || 'Ejecutivo TVS' });
+        const safeTitle = (rep.title && rep.title.trim() ? rep.title.trim() : 'Sin_Titulo').replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ_-]/g, '_');
+        const cleanFileName = (rep.type === 'event' ? 'Evento_' : 'Activacion_') + safeTitle + '.pdf';
+
+        showToast('Subiendo "' + cleanFileName + '" a Drive...');
+        const result = await uploadToDriveFolder({
+          targetFolderId: REPORTS_FOLDER_ID,
+          base64Data: pdfBase64,
+          mimeType: 'application/pdf',
+          fileName: cleanFileName
+        });
+
+        if (result.ok) {
+          state.pdfSuccess = { title: rep.title || 'Sin Título', fileName: cleanFileName, fileUrl: result.fileUrl };
+          render();
+        } else {
+          showToast(result.error || "Error al subir a Drive.");
+        }
+      } catch (err) {
+        showToast("Error al generar PDF: " + (err.message || err));
+      }
+    }
+
+    async function testScriptConnection() {
+      const cleanUrl = (state.scriptUrlInput || '').trim();
+      if (!cleanUrl) {
+        showToast("Pega primero la URL de Apps Script");
+        return;
+      }
+      localStorage.setItem('tvs_script_url', cleanUrl);
+      state.isTestingScript = true;
+      render();
+      const res = await callAppsScript({
+        action: 'ping',
+        folderId: REPORTS_FOLDER_ID
+      });
+      state.isTestingScript = false;
+      render();
+      showToast(res.ok ? "¡Conexión exitosa con Google Drive!" : (res.error || "No se pudo validar el enlace."));
+    }
+
+    function saveSection(sec) {
+      state.savedSections[sec] = true;
+      state.justSavedSection = sec;
+      render();
+      setTimeout(() => {
+        state.justSavedSection = null;
+        render();
+      }, 2000);
+    }
+
+    function editSection(sec) {
+      state.savedSections[sec] = false;
+      render();
+    }
+
+    function renderSaveBtn(sec) {
+      const isSaved = state.savedSections[sec];
+      const isJust = state.justSavedSection === sec;
+      if (isSaved && !isJust) {
+        return '<button type="button" onclick="editSection(\'' + sec + '\')" class="mt-3 text-blue-600 font-semibold text-sm flex items-center gap-1 hover:underline">✎ Editar sección</button>';
+      }
+      const cls = isJust
+        ? 'bg-emerald-500 text-white scale-105 shadow-lg'
+        : 'bg-gradient-to-b from-emerald-500 to-emerald-700 text-white shadow-[0_4px_0_#047857,0_10px_15px_rgba(0,0,0,0.2)] active:translate-y-[2px]';
+      return '<button type="button" onclick="saveSection(\'' + sec + '\')" class="mt-4 relative font-bold py-2.5 px-6 rounded-xl transition-all overflow-hidden flex items-center justify-center gap-2 w-full sm:w-auto ' + cls + '">' +
+             '<div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-xl"></div>' +
+             (isJust ? '✓ GUARDADO' : 'Guardar') + '</button>';
+    }
+
+    function handleLeadsFileUpload(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        showToast("Subiendo Leads a Drive...");
+        const b64 = String(reader.result || '').split(',')[1] || '';
+        const res = await uploadToDriveFolder({
+          targetFolderId: LEADS_FOLDER_ID,
+          base64Data: b64,
+          mimeType: file.type || 'application/octet-stream',
+          fileName: file.name
+        });
+        if (res.ok) {
+          state.formData.leadsFileName = file.name;
+          state.savedSections.leads = true;
+          showToast("Leads subidos a Drive");
+        } else {
+          showToast(res.error || "Error subiendo a Drive");
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function renderTopNav() {
+      const navItem = (label, active, onclick) =>
+        '<button type="button" onclick="' + onclick + '" class="px-3.5 py-2 rounded-xl text-sm font-bold transition-colors ' +
+        (active ? 'bg-[#002768] text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-[#002768]') + '">' + label + '</button>';
+
+      const cloudBadge = state.cloudStatus === 'connected'
+        ? '<span class="hidden xl:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">☁️ Nube Compartida</span>'
+        : state.cloudStatus === 'loading'
+          ? '<span class="hidden xl:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-bold">⏳ Cargando nube...</span>'
+          : '';
+
+      return '<header class="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm">' +
+             '<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">' +
+             '<div class="flex items-center gap-3">' +
+             '<div class="flex items-center gap-1.5 opacity-90"><div class="w-7 h-4 rounded-sm overflow-hidden shadow-sm border border-black/15 flex flex-col"><div class="h-1/3 bg-[#002768]"></div><div class="h-1/3 bg-white flex items-center justify-center"><div class="w-1.5 h-1.5 rounded-full bg-[#002768]"></div></div><div class="h-1/3 bg-[#002768]"></div></div><span class="text-xs font-bold text-[#002768] tracking-widest">SV</span></div>' +
+             '<button type="button" onclick="goView(\'home\')" class="text-left border-l border-slate-200 pl-3"><div class="text-sm sm:text-base font-black text-[#002768] leading-tight">TVS REPORTES</div><div class="text-[10px] font-semibold text-slate-500 hidden sm:block">Plataforma Web Compartida</div></button>' +
+             '</div>' +
+             '<nav class="hidden md:flex items-center gap-1">' +
+             navItem('Inicio', state.view === 'home', "goView('home')") +
+             navItem('Crear Evento', state.view === 'form' && state.activeType === 'event', "resetForm('event')") +
+             navItem('Crear Activación', state.view === 'form' && state.activeType === 'activation', "resetForm('activation')") +
+             navItem('Historial Eventos', state.view === 'history_events', "goView('history_events')") +
+             navItem('Historial Activaciones', state.view === 'history_activations', "goView('history_activations')") +
+             '</nav>' +
+             '<div class="flex items-center gap-2">' +
+             cloudBadge +
+             '<span class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">👤 ' + escapeHtml(state.userName) + '</span>' +
+             '<button type="button" onclick="state.showConfig=true;render();" class="bg-blue-50 hover:bg-blue-100 text-[#002768] border border-blue-200 text-xs px-3 py-2 rounded-xl font-bold transition-colors">⚙️ Drive</button>' +
+             '</div></div></header>';
+    }
+
+    function render() {
+      const root = document.getElementById('app');
+      let html = '';
+
+      if (state.toast) {
+        html += '<div class="fixed top-20 right-4 sm:right-6 bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-2xl z-[100] flex items-center gap-2 max-w-md">' +
+                '<span class="text-emerald-400 font-bold">✓</span>' +
+                '<span class="font-medium text-xs sm:text-sm">' + escapeHtml(state.toast) + '</span></div>';
+      }
+
+      if (state.pdfSuccess) {
+        const folderLink = state.pdfSuccess.fileUrl || ('https://drive.google.com/drive/folders/' + REPORTS_FOLDER_ID);
+        html += '<div class="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-[90]">' +
+                '<div class="bg-white rounded-3xl w-full max-w-md overflow-hidden shadow-2xl animate-pop">' +
+                '<div class="bg-emerald-500 p-6 text-center text-white">' +
+                '<div class="w-16 h-16 bg-white/20 rounded-full flex items-center justify-center mx-auto mb-3 text-3xl font-bold">✓</div>' +
+                '<h3 class="text-2xl font-bold">¡Guardado Exitoso!</h3></div>' +
+                '<div class="p-6 text-center text-slate-700">' +
+                '<p class="mb-2">El informe <strong>' + escapeHtml(state.pdfSuccess.title) + '</strong> ha sido subido a Google Drive.</p>' +
+                '<p class="text-xs text-slate-500 mb-5 break-all">' + escapeHtml(state.pdfSuccess.fileName) + '</p>' +
+                '<div class="flex flex-col gap-2">' +
+                '<a href="' + escapeHtml(folderLink) + '" target="_blank" rel="noopener noreferrer" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl block">Abrir carpeta en Google Drive</a>' +
+                '<button type="button" onclick="state.pdfSuccess=null;render();" class="w-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold py-3 rounded-xl">Cerrar</button>' +
+                '</div></div></div></div>';
+      }
+
+      if (state.showConfig) {
+        html += '<div class="fixed inset-0 z-[85] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">' +
+                '<div class="bg-white rounded-2xl p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl">' +
+                '<h3 class="font-bold text-lg text-slate-800 mb-1">URL Google Apps Script (Nube Compartida + Drive)</h3>' +
+                '<p class="text-xs text-slate-500 mb-3">Pega la URL (<code class="bg-slate-100 px-1 rounded">.../exec</code>) para compartir informes entre todos los usuarios y subir PDFs/Leads a Drive.</p>' +
+                '<input type="text" value="' + escapeHtml(state.scriptUrlInput) + '" oninput="state.scriptUrlInput=this.value" class="w-full bg-slate-100 border border-slate-200 p-3 rounded-xl mb-3 text-xs text-slate-800" placeholder="https://script.google.com/macros/s/.../exec" />' +
+                '<div class="flex flex-wrap gap-2 justify-between items-center mb-3">' +
+                '<button type="button" onclick="testScriptConnection()" class="px-3.5 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold rounded-lg text-xs">' + (state.isTestingScript ? 'Probando...' : 'Probar conexión') + '</button>' +
+                '<div class="flex gap-2">' +
+                '<button type="button" onclick="state.showConfig=false;render();" class="px-3.5 py-2 font-bold text-slate-500 text-xs">Cancelar</button>' +
+                '<button type="button" onclick="saveConfigUrl()" class="px-4 py-2 bg-blue-600 text-white font-bold rounded-lg shadow text-xs">Guardar</button>' +
+                '</div></div>' +
+                '<div class="border-t border-slate-100 pt-3">' +
+                '<button type="button" onclick="state.showScriptCode=!state.showScriptCode;render();" class="text-xs font-bold text-blue-600 w-full text-left">' + (state.showScriptCode ? '▼ Ocultar código de Apps Script' : '▶ Ver código de Apps Script (con Base Compartida)') + '</button>' +
+                (state.showScriptCode ? '<pre class="mt-2 bg-slate-900 text-emerald-300 p-3 rounded-xl text-[10px] overflow-x-auto max-h-48">' + escapeHtml(RECOMMENDED_APPS_SCRIPT) + '</pre><button type="button" onclick="copyAppsScript()" class="mt-2 w-full bg-slate-100 text-slate-800 font-bold py-2 rounded-lg text-xs">Copiar código</button>' : '') +
+                '</div></div></div>';
+      }
+
+      if (state.view === 'welcome') {
+        html += '<div class="flex-1 min-h-screen flex items-center justify-center p-6 bg-gradient-to-br from-[#002768] via-blue-800 to-blue-700 relative">' +
+                '<div class="fixed top-5 left-5 flex items-center gap-2 bg-white/90 px-3 py-1.5 rounded-full shadow-sm">' +
+                '<div class="w-7 h-4 rounded-sm overflow-hidden border border-black/10 flex flex-col"><div class="h-1/3 bg-[#002768]"></div><div class="h-1/3 bg-white flex items-center justify-center"><div class="w-1.5 h-1.5 rounded-full bg-[#002768]"></div></div><div class="h-1/3 bg-[#002768]"></div></div>' +
+                '<span class="text-xs font-bold text-[#002768] tracking-widest">SV</span></div>' +
+                '<div class="bg-white rounded-3xl p-8 sm:p-10 shadow-2xl w-full max-w-md text-center">' +
+                '<div class="w-20 h-20 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-6 text-[#002768] text-2xl font-black">TVS</div>' +
+                '<h2 class="text-3xl font-extrabold text-slate-800 mb-2">¡Hola!</h2>' +
+                '<p class="text-slate-600 mb-6 font-medium">Ingresa tu primer nombre para generar tu registro en el reporte de actividades</p>' +
+                '<input type="text" value="' + escapeHtml(state.nameInput) + '" oninput="state.nameInput=this.value" onkeydown="if(event.key===\'Enter\')submitWelcome()" class="w-full bg-slate-100 border-2 border-transparent focus:border-blue-500 rounded-xl px-4 py-3.5 mb-6 text-center font-bold text-slate-800 outline-none" placeholder="Tu primer nombre..." />' +
+                '<button type="button" onclick="submitWelcome()" class="w-full relative bg-gradient-to-b from-blue-500 to-blue-700 text-white font-bold py-4 px-6 rounded-xl shadow-[0_6px_0_#1d4ed8,0_15px_20px_rgba(0,0,0,0.35)] active:translate-y-[4px] transition-all overflow-hidden">' +
+                '<div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-xl"></div>Comenzar</button>' +
+                '</div></div>';
+      } else {
+        html += renderTopNav();
+
+        if (state.view === 'home') {
+          const eventsCount = state.reports.filter(r => r.type === 'event').length;
+          const actCount = state.reports.filter(r => r.type === 'activation').length;
+          const totalInvAll = state.reports.reduce((acc, r) => acc + (r.inversion || []).reduce((s, i) => s + (parseFloat(i.monto) || 0), 0), 0);
+          const totalProspectsAll = state.reports.reduce((acc, r) => acc + (parseInt(r.prospectsCount, 10) || 0), 0);
+
+          const btnPrimary = 'relative bg-gradient-to-b from-blue-500 to-blue-700 text-white font-bold py-6 px-6 rounded-2xl shadow-[0_6px_0_#1d4ed8,0_15px_20px_rgba(0,0,0,0.22)] active:translate-y-[4px] transition-all overflow-hidden w-full flex items-center justify-between text-left';
+          const btnSecondary = 'relative bg-gradient-to-b from-slate-600 to-slate-800 text-white font-bold py-6 px-6 rounded-2xl shadow-[0_6px_0_#334155,0_15px_20px_rgba(0,0,0,0.22)] active:translate-y-[4px] transition-all overflow-hidden w-full flex items-center justify-between text-left';
+
+          html += '<main class="flex-1 bg-white relative overflow-hidden">' +
+                  '<div class="absolute inset-0 z-0 pointer-events-none">' +
+                  '<img src="imagen_2.jpg" alt="" onerror="this.style.display=\'none\'" class="w-full h-full object-cover opacity-[0.22]" />' +
+                  '<div class="absolute inset-0 bg-gradient-to-b from-white/75 via-white/45 to-white/85"></div></div>' +
+                  '<div class="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14">' +
+                  '<div class="text-center max-w-2xl mx-auto mb-10">' +
+                  '<span class="inline-block bg-blue-100/90 text-[#002768] text-xs font-extrabold px-4 py-1.5 rounded-full mb-3 uppercase tracking-wider">Sistema Web Compartido • El Salvador</span>' +
+                  '<h1 class="text-3xl sm:text-5xl font-extrabold text-[#002768] mb-3 tracking-tight">¡BIENVENIDO/A ' + escapeHtml(state.userName.toUpperCase()) + '!</h1>' +
+                  '<p class="text-slate-700 font-medium text-base sm:text-lg">Asegúrate de ingresar todos los datos de los eventos y generar el informe respectivo</p></div>' +
+                  '<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-10">' +
+                  '<div class="bg-white/90 backdrop-blur-sm border border-slate-200 rounded-2xl p-4 shadow-sm"><p class="text-xs font-bold text-slate-500 uppercase">Eventos</p><p class="text-2xl font-black text-[#002768] mt-1">' + eventsCount + '</p></div>' +
+                  '<div class="bg-white/90 backdrop-blur-sm border border-slate-200 rounded-2xl p-4 shadow-sm"><p class="text-xs font-bold text-slate-500 uppercase">Activaciones</p><p class="text-2xl font-black text-[#002768] mt-1">' + actCount + '</p></div>' +
+                  '<div class="bg-white/90 backdrop-blur-sm border border-slate-200 rounded-2xl p-4 shadow-sm"><p class="text-xs font-bold text-slate-500 uppercase">Prospectos</p><p class="text-2xl font-black text-emerald-700 mt-1">' + totalProspectsAll + '</p></div>' +
+                  '<div class="bg-white/90 backdrop-blur-sm border border-slate-200 rounded-2xl p-4 shadow-sm"><p class="text-xs font-bold text-slate-500 uppercase">Inversión Total</p><p class="text-2xl font-black text-blue-700 mt-1">$' + totalInvAll.toFixed(2) + '</p></div>' +
+                  '</div>' +
+                  '<div class="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto">' +
+                  '<button type="button" onclick="resetForm(\'event\')" class="' + btnPrimary + '"><div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-2xl"></div><div><span class="text-xl block">Crear evento</span><span class="text-xs text-blue-100 font-medium">Registrar nuevo evento oficial</span></div><span class="text-2xl">›</span></button>' +
+                  '<button type="button" onclick="resetForm(\'activation\')" class="' + btnPrimary + '"><div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-2xl"></div><div><span class="text-xl block">Crear activación</span><span class="text-xs text-blue-100 font-medium">Registrar nueva activación BTL</span></div><span class="text-2xl">›</span></button>' +
+                  '<button type="button" onclick="goView(\'history_events\')" class="' + btnSecondary + '"><div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-2xl"></div><div><span class="text-xl block">Historial eventos</span><span class="text-xs text-slate-300 font-medium">Ver, editar y generar PDF (' + eventsCount + ')</span></div><span class="text-2xl">›</span></button>' +
+                  '<button type="button" onclick="goView(\'history_activations\')" class="' + btnSecondary + '"><div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-2xl"></div><div><span class="text-xl block">Historial activaciones</span><span class="text-xs text-slate-300 font-medium">Ver, editar y generar PDF (' + actCount + ')</span></div><span class="text-2xl">›</span></button>' +
+                  '</div></div></main>';
+        } else if (state.view === 'form') {
+          const f = state.formData;
+          const s = state.savedSections;
+          const totalInv = f.inversion.reduce((acc, c) => acc + (parseFloat(c.monto) || 0), 0);
+          const desg = f.desglose || defaultDesglose();
+          const calc = calculateEventBreakdown(totalInv, desg);
+          const addBtnHtml = (onclick) => '<button type="button" onclick="' + onclick + '" class="relative bg-gradient-to-b from-slate-500 to-slate-700 text-white font-bold py-2 px-4 rounded-xl shadow-[0_4px_0_#334155,0_8px_12px_rgba(0,0,0,0.2)] active:translate-y-[2px] transition-all overflow-hidden flex items-center gap-2 text-sm my-2"><div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-xl"></div>+ AGREGAR</button>';
+
+          html += '<main class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-20">' +
+                  '<div class="flex flex-wrap items-center justify-between gap-4 mb-6 pb-4 border-b border-slate-200">' +
+                  '<div class="flex items-center gap-3">' +
+                  '<button type="button" onclick="goView(\'home\')" class="px-3.5 py-2 text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl font-bold text-sm">← Volver</button>' +
+                  '<div><h2 class="font-extrabold text-2xl text-[#002768]">' + (state.editingId ? 'Editar' : 'Crear') + ' ' + (state.activeType === 'event' ? 'Evento' : 'Activación') + '</h2>' +
+                  '<p class="text-xs text-slate-500">Completa y guarda cada sección antes de generar el informe final</p></div></div></div>' +
+                  '<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">' +
+                  '<label class="font-bold text-slate-800 block mb-2">Nombre de la actividad</label>' +
+                  '<input type="text" ' + (s.title ? 'disabled' : '') + ' value="' + escapeHtml(f.title) + '" oninput="state.formData.title=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-800 disabled:opacity-60" placeholder="Escribe el nombre..." />' +
+                  renderSaveBtn('title') + '</div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">' +
+                  '<label class="font-bold text-slate-800 block mb-2">Lugar y Ubicación</label>' +
+                  '<input ' + (s.address ? 'disabled' : '') + ' value="' + escapeHtml(f.address) + '" oninput="state.formData.address=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-800 disabled:opacity-60" placeholder="Ingresa la dirección" />' +
+                  renderSaveBtn('address') + '</div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 lg:col-span-2">' +
+                  '<label class="font-bold text-slate-800 block mb-4">Inversión</label>';
+          f.inversion.forEach((inv, idx) => {
+            html += '<div class="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end mb-3 bg-slate-50 p-3.5 rounded-xl border border-slate-100">' +
+                    '<div class="flex-1"><label class="text-xs font-semibold text-slate-500 block mb-1">TIPO</label>' +
+                    '<input ' + (s.inversion ? 'disabled' : '') + ' value="' + escapeHtml(inv.type) + '" oninput="state.formData.inversion[' + idx + '].type=this.value" class="w-full bg-white border border-slate-200 rounded-lg p-2.5 text-sm disabled:opacity-60" placeholder="Ej. Comida" /></div>' +
+                    '<div class="sm:w-52"><label class="text-xs font-semibold text-slate-500 block mb-1">MONTO ($)</label>' +
+                    '<div class="relative"><span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">$</span>' +
+                    '<input type="number" ' + (s.inversion ? 'disabled' : '') + ' value="' + escapeHtml(inv.monto) + '" oninput="onInversionMontoInput(' + idx + ',this.value)" class="w-full bg-white border border-slate-200 rounded-lg p-2.5 pl-7 text-sm disabled:opacity-60" placeholder="0.00" /></div></div>' +
+                    (!s.inversion && f.inversion.length > 1 ? '<button type="button" onclick="state.formData.inversion.splice(' + idx + ',1);render();" class="px-3 py-2 text-red-500 font-bold text-xs">Eliminar</button>' : '') +
+                    '</div>';
+          });
+          if (!s.inversion) html += addBtnHtml("state.formData.inversion.push({type:'',monto:''});render();");
+          html += '<div class="mt-4 p-3.5 bg-blue-50 rounded-xl flex justify-between font-bold text-[#002768]"><span>Total Inversión:</span><span id="inv-total-lbl">$' + totalInv.toFixed(2) + '</span></div>' +
+                  renderSaveBtn('inversion') + '</div>';
+
+          // NUEVO APARTADO: DESGLOSE (exclusivo para Eventos, debajo de Inversión)
+          if (state.activeType === 'event') {
+            html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-200/90 lg:col-span-2">' +
+                    '<div class="flex items-center justify-between gap-2 mb-4">' +
+                    '<div><label class="font-extrabold text-slate-800 text-lg block">Desglose</label>' +
+                    '<p class="text-xs text-slate-500">Cálculo automático de Costo por lead, Costo por venta y Retorno de la inversión (ROI)</p></div>' +
+                    '<span class="text-xs font-bold bg-blue-50 text-[#002768] px-3 py-1 rounded-full border border-blue-100">Cálculo automático</span></div>' +
+                    '<div class="space-y-5">' +
+
+                    // 1. Costo por lead
+                    '<div class="p-4 bg-slate-50 rounded-2xl border border-slate-200/80">' +
+                    '<h4 class="font-bold text-sm text-[#002768] uppercase tracking-wide mb-3">Costo por lead</h4>' +
+                    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">' +
+                    '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Inversión ($)</label>' +
+                    '<input id="desg-inv-cpl" type="text" readonly value="$' + calc.inv.toFixed(2) + '" class="w-full bg-slate-200/70 border border-slate-200 rounded-xl p-2.5 text-sm font-bold text-slate-700 cursor-not-allowed" /></div>' +
+                    '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Leads</label>' +
+                    '<input type="number" min="0" step="1" ' + (s.desglose ? 'disabled' : '') + ' value="' + escapeHtml(desg.leads) + '" oninput="updateDesgloseField(\'leads\',this.value)" class="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-sm text-slate-800 disabled:opacity-60" placeholder="Ej. 120" /></div>' +
+                    '</div>' +
+                    '<div class="p-3 bg-blue-50 rounded-xl border border-blue-100 flex items-center justify-between">' +
+                    '<span class="text-sm font-bold text-[#002768]">Costo por lead</span>' +
+                    '<span id="desg-res-cpl" class="text-lg font-black text-[#002768]">$' + calc.costoPorLead.toFixed(2) + '</span></div></div>' +
+
+                    // 2. Costo por venta
+                    '<div class="p-4 bg-slate-50 rounded-2xl border border-slate-200/80">' +
+                    '<h4 class="font-bold text-sm text-[#002768] uppercase tracking-wide mb-3">Costo por venta</h4>' +
+                    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">' +
+                    '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Inversión ($)</label>' +
+                    '<input id="desg-inv-cpv" type="text" readonly value="$' + calc.inv.toFixed(2) + '" class="w-full bg-slate-200/70 border border-slate-200 rounded-xl p-2.5 text-sm font-bold text-slate-700 cursor-not-allowed" /></div>' +
+                    '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Motos vendidas</label>' +
+                    '<input type="number" min="0" step="1" ' + (s.desglose ? 'disabled' : '') + ' value="' + escapeHtml(desg.motosVendidasVenta) + '" oninput="updateDesgloseField(\'motosVendidasVenta\',this.value)" class="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-sm text-slate-800 disabled:opacity-60" placeholder="Ej. 8" /></div>' +
+                    '</div>' +
+                    '<div class="p-3 bg-blue-50 rounded-xl border border-blue-100 flex items-center justify-between">' +
+                    '<span class="text-sm font-bold text-[#002768]">Costo por venta</span>' +
+                    '<span id="desg-res-cpv" class="text-lg font-black text-[#002768]">$' + calc.costoPorVenta.toFixed(2) + '</span></div></div>' +
+
+                    // 3. ROI
+                    '<div class="p-4 bg-slate-50 rounded-2xl border border-slate-200/80">' +
+                    '<h4 class="font-bold text-sm text-[#002768] uppercase tracking-wide mb-3">ROI</h4>' +
+                    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">' +
+                    '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Ticket promedio ($)</label>' +
+                    '<div class="relative"><span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-sm">$</span>' +
+                    '<input type="number" min="0" step="0.01" ' + (s.desglose ? 'disabled' : '') + ' value="' + escapeHtml(desg.ticketPromedio) + '" oninput="updateDesgloseField(\'ticketPromedio\',this.value)" class="w-full bg-white border border-slate-200 rounded-xl p-2.5 pl-7 text-sm text-slate-800 disabled:opacity-60" placeholder="0.00" /></div></div>' +
+                    '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Motos vendidas</label>' +
+                    '<input type="number" min="0" step="1" ' + (s.desglose ? 'disabled' : '') + ' value="' + escapeHtml(desg.motosVendidasRoi) + '" oninput="updateDesgloseField(\'motosVendidasRoi\',this.value)" class="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-sm text-slate-800 disabled:opacity-60" placeholder="Ej. 8" /></div>' +
+                    '</div>' +
+                    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">' +
+                    '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Total ventas (Ticket promedio × Motos vendidas)</label>' +
+                    '<input id="desg-res-ingresos" type="text" readonly value="$' + calc.ingresosRoi.toFixed(2) + '" class="w-full bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-sm font-black text-emerald-800 cursor-not-allowed" /></div>' +
+                    '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Inversión</label>' +
+                    '<input id="desg-inv-roi" type="text" readonly value="$' + calc.inv.toFixed(2) + '" class="w-full bg-slate-200/70 border border-slate-200 rounded-xl p-2.5 text-sm font-bold text-slate-700 cursor-not-allowed" /></div>' +
+                    '</div>' +
+                    '<div class="p-3.5 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between">' +
+                    '<div><span class="text-sm font-bold text-emerald-900 block">Retorno de la inversión</span>' +
+                    '<span class="text-[11px] text-emerald-700">Total ventas ÷ Inversión</span></div>' +
+                    '<span id="desg-res-roi" class="text-xl font-black text-emerald-700">' + calc.retornoInversionPct.toFixed(1) + '%</span></div></div>' +
+
+                    '</div>' + renderSaveBtn('desglose') + '</div>';
+          }
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">' +
+                  '<label class="font-bold text-slate-800 block mb-2">Objetivo</label>' +
+                  '<textarea ' + (s.objective ? 'disabled' : '') + ' oninput="state.formData.objective=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-800 min-h-[110px] disabled:opacity-60" placeholder="Escribe el objetivo...">' + escapeHtml(f.objective) + '</textarea>' +
+                  renderSaveBtn('objective') + '</div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 flex flex-col justify-between">' +
+                  '<div><label class="font-bold text-slate-800 block mb-2">La actividad pertenece a</label>' +
+                  '<input ' + (s.belongsTo ? 'disabled' : '') + ' value="' + escapeHtml(f.belongsTo) + '" oninput="state.formData.belongsTo=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 disabled:opacity-60" placeholder="Escribe aquí..." /></div>' +
+                  '<div>' + renderSaveBtn('belongsTo') + '</div></div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">' +
+                  '<label class="font-bold text-slate-800 block mb-2">Leads Generados</label>' +
+                  '<input id="leads-file-input" type="file" onchange="handleLeadsFileUpload(this)" class="hidden" />' +
+                  (f.leadsFileName ? '<p class="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 mb-3 font-medium">Archivo respaldado: ' + escapeHtml(f.leadsFileName) + '</p>' : '') +
+                  (!s.leads ? '<button type="button" onclick="document.getElementById(\'leads-file-input\').click()" class="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2">↑ Subir archivo a Drive</button>' : '') +
+                  renderSaveBtn('leads') + '</div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">' +
+                  '<label class="font-bold text-slate-800 block mb-2">Ingrese número de prospectos</label>' +
+                  '<input type="number" min="0" inputmode="numeric" ' + (s.prospectsCount ? 'disabled' : '') + ' value="' + escapeHtml(f.prospectsCount) + '" oninput="state.formData.prospectsCount=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-800 disabled:opacity-60" placeholder="Ej. 45" />' +
+                  renderSaveBtn('prospectsCount') + '</div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 lg:col-span-2">' +
+                  '<label class="font-bold text-slate-800 block mb-4">Alcance e interacciones</label>' +
+                  '<div class="grid grid-cols-1 md:grid-cols-3 gap-3">' +
+                  '<input ' + (s.social ? 'disabled' : '') + ' value="' + escapeHtml(f.social.post) + '" oninput="state.formData.social.post=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 disabled:opacity-60" placeholder="Post de Facebook (Link)" />' +
+                  '<input type="number" ' + (s.social ? 'disabled' : '') + ' value="' + escapeHtml(f.social.fb) + '" oninput="state.formData.social.fb=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 disabled:opacity-60" placeholder="Reacciones FB" />' +
+                  '<input type="number" ' + (s.social ? 'disabled' : '') + ' value="' + escapeHtml(f.social.ig) + '" oninput="state.formData.social.ig=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 disabled:opacity-60" placeholder="Reacciones IG" />' +
+                  '</div>' + renderSaveBtn('social') + '</div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 lg:col-span-2">' +
+                  '<label class="font-bold text-slate-800 block mb-3">¿Envió promocionales?</label>' +
+                  '<div class="flex gap-6 mb-4">' +
+                  '<label class="flex items-center gap-2 font-semibold"><input type="radio" ' + (s.promos ? 'disabled' : '') + ' ' + (state.hasPromos ? 'checked' : '') + ' onchange="state.hasPromos=true;if(state.formData.promoEnviados.length===0)state.formData.promoEnviados.push({type:\'\',qty:\'\'});render();" /> SI</label>' +
+                  '<label class="flex items-center gap-2 font-semibold"><input type="radio" ' + (s.promos ? 'disabled' : '') + ' ' + (!state.hasPromos ? 'checked' : '') + ' onchange="state.hasPromos=false;state.formData.promoEnviados=[];render();" /> NO</label>' +
+                  '</div><div class="grid grid-cols-1 md:grid-cols-2 gap-4">';
+          if (state.hasPromos) {
+            html += '<div class="p-4 bg-slate-50 rounded-xl border border-slate-200">' +
+                    '<label class="font-bold text-slate-700 text-xs block mb-3">PROMOCIONALES ENVIADOS</label>';
+            f.promoEnviados.forEach((p, idx) => {
+              html += '<div class="flex gap-2 items-center mb-2">' +
+                      '<input ' + (s.promos ? 'disabled' : '') + ' value="' + escapeHtml(p.type) + '" oninput="state.formData.promoEnviados[' + idx + '].type=this.value" class="flex-[2] bg-white border border-slate-300 rounded-lg p-2 text-sm disabled:opacity-60" placeholder="Tipo de promocional" />' +
+                      '<input type="number" ' + (s.promos ? 'disabled' : '') + ' value="' + escapeHtml(p.qty) + '" oninput="state.formData.promoEnviados[' + idx + '].qty=this.value" class="w-20 bg-white border border-slate-300 rounded-lg p-2 text-sm disabled:opacity-60" placeholder="Cant." />' +
+                      (!s.promos ? '<button type="button" onclick="state.formData.promoEnviados.splice(' + idx + ',1);render();" class="text-red-500 text-xs font-bold px-1">Eliminar</button>' : '') +
+                      '</div>';
+            });
+            if (!s.promos) html += addBtnHtml("state.formData.promoEnviados.push({type:'',qty:''});render();");
+            html += '</div>';
+          }
+          html += '<div class="p-4 bg-slate-50 rounded-xl border border-slate-200 ' + (!state.hasPromos ? 'md:col-span-2' : '') + '">' +
+                  '<label class="font-bold text-slate-700 text-xs block mb-3">PROMOCIONALES ENTREGADOS</label>';
+          f.promoEntregados.forEach((p, idx) => {
+            html += '<div class="flex gap-2 items-center mb-2">' +
+                    '<input ' + (s.promos ? 'disabled' : '') + ' value="' + escapeHtml(p.type) + '" oninput="state.formData.promoEntregados[' + idx + '].type=this.value" class="flex-[2] bg-white border border-slate-300 rounded-lg p-2 text-sm disabled:opacity-60" placeholder="Tipo de promocional" />' +
+                    '<input type="number" ' + (s.promos ? 'disabled' : '') + ' value="' + escapeHtml(p.qty) + '" oninput="state.formData.promoEntregados[' + idx + '].qty=this.value" class="w-20 bg-white border border-slate-300 rounded-lg p-2 text-sm disabled:opacity-60" placeholder="Cant." />' +
+                    (!s.promos ? '<button type="button" onclick="state.formData.promoEntregados.splice(' + idx + ',1);render();" class="text-red-500 text-xs font-bold px-1">Eliminar</button>' : '') +
+                    '</div>';
+          });
+          if (!s.promos) html += addBtnHtml("state.formData.promoEntregados.push({type:'',qty:''});render();");
+          html += '</div></div>' + renderSaveBtn('promos') + '</div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 lg:col-span-2">' +
+                  '<label class="font-bold text-slate-800 block mb-4">ASESORES</label>' +
+                  '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' +
+                  '<div><label class="text-xs font-semibold text-slate-500 block mb-1">Nombre de supervisor a cargo</label>' +
+                  '<input ' + (s.asesores ? 'disabled' : '') + ' value="' + escapeHtml(f.asesores.supervisor) + '" oninput="state.formData.asesores.supervisor=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 disabled:opacity-60" placeholder="Escribe el nombre" /></div>' +
+                  '<div class="p-4 bg-slate-50 rounded-xl border border-slate-200">' +
+                  '<label class="text-xs font-semibold text-slate-500 block mb-2">Nombre de asesor asignado</label>';
+          f.asesores.list.forEach((a, idx) => {
+            html += '<div class="flex gap-2 items-center mb-2">' +
+                    '<input ' + (s.asesores ? 'disabled' : '') + ' value="' + escapeHtml(a) + '" oninput="state.formData.asesores.list[' + idx + ']=this.value" class="w-full bg-white border border-slate-300 rounded-lg p-2 text-sm disabled:opacity-60" placeholder="Asesor ' + (idx + 1) + '" />' +
+                    (!s.asesores && f.asesores.list.length > 1 ? '<button type="button" onclick="state.formData.asesores.list.splice(' + idx + ',1);render();" class="text-red-500 text-xs font-bold px-1">Eliminar</button>' : '') +
+                    '</div>';
+          });
+          if (!s.asesores) html += addBtnHtml("state.formData.asesores.list.push('');render();");
+          html += '</div></div>' + renderSaveBtn('asesores') + '</div>';
+
+          html += '<div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 lg:col-span-2">' +
+                  '<label class="font-bold text-slate-800 block mb-2">Comentarios Generales de la Actividad</label>' +
+                  '<textarea ' + (s.comments ? 'disabled' : '') + ' oninput="state.formData.comments=this.value" class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-800 min-h-[110px] disabled:opacity-60" placeholder="Escribe aquí...">' + escapeHtml(f.comments) + '</textarea>' +
+                  renderSaveBtn('comments') + '</div>';
+
+          html += '</div><div class="mt-8 flex justify-end"><button type="button" ' + (state.isSavingReport ? 'disabled' : '') + ' onclick="saveReport()" class="w-full sm:w-auto sm:min-w-[280px] relative bg-gradient-to-b from-blue-600 to-blue-800 text-white font-black py-4 px-8 rounded-2xl shadow-[0_6px_0_#1e3a8a,0_15px_20px_rgba(0,0,0,0.3)] active:translate-y-[4px] transition-all overflow-hidden text-lg tracking-wide disabled:opacity-60">' +
+                  '<div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-2xl"></div>' +
+                  (state.isSavingReport ? 'GUARDANDO EN LA NUBE...' : (state.editingId ? 'ACTUALIZAR INFORME' : 'GENERAR INFORME')) + '</button></div></main>';
+        } else if (state.view === 'history_events' || state.view === 'history_activations') {
+          const isEvents = state.view === 'history_events';
+          const q = state.searchQuery.trim().toLowerCase();
+          const list = state.reports
+            .filter(r => r.type === (isEvents ? 'event' : 'activation'))
+            .filter(r => !q || (r.title || '').toLowerCase().includes(q) || (r.address || '').toLowerCase().includes(q) || (r.objective || '').toLowerCase().includes(q));
+
+          html += '<main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-20">' +
+                  '<div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-4 border-b border-slate-200">' +
+                  '<div class="flex items-center gap-3">' +
+                  '<button type="button" onclick="goView(\'home\')" class="px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl font-bold text-sm text-slate-700">← Volver</button>' +
+                  '<div><h2 class="font-extrabold text-2xl text-[#002768]">Historial de ' + (isEvents ? 'Eventos' : 'Activaciones') + '</h2>' +
+                  '<p class="text-xs text-slate-500">' + list.length + ' informe(s) compartido(s)</p></div></div>' +
+                  '<div class="flex flex-col sm:flex-row gap-3">' +
+                  '<input type="text" value="' + escapeHtml(state.searchQuery) + '" oninput="state.searchQuery=this.value;render();" placeholder="Buscar informe..." class="bg-white border border-slate-200 rounded-xl px-4 py-2 text-sm outline-none focus:border-blue-500" />' +
+                  '<button type="button" onclick="fetchSharedReports(false)" class="bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold px-3.5 py-2 rounded-xl text-sm">↻ Actualizar</button>' +
+                  '<button type="button" onclick="resetForm(\'' + (isEvents ? 'event' : 'activation') + '\')" class="bg-[#002768] hover:bg-blue-900 text-white font-bold px-4 py-2 rounded-xl text-sm">+ Nuevo</button>' +
+                  '</div></div>';
+
+          if (list.length === 0) {
+            html += '<div class="bg-white border border-slate-200 rounded-2xl text-center text-slate-400 py-16 font-bold">No hay registros guardados.</div>';
+          } else {
+            html += '<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">';
+            list.forEach(rep => {
+              const repInv = (rep.inversion || []).reduce((acc, i) => acc + (parseFloat(i.monto) || 0), 0);
+              html += '<div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80 flex flex-col justify-between gap-4">' +
+                      '<div><h3 class="font-bold text-slate-800 text-lg mb-1">' + escapeHtml(rep.title || 'Sin Título') + '</h3>' +
+                      (rep.createdBy ? '<p class="text-[11px] font-semibold text-slate-400 mb-1">Registrado por: ' + escapeHtml(rep.createdBy) + '</p>' : '') +
+                      '<p class="text-sm text-slate-500 mb-3">' + escapeHtml(rep.objective || 'Sin objetivo') + '</p>' +
+                      '<div class="flex flex-wrap gap-2 text-xs font-semibold">' +
+                      '<span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#002768]">$' + repInv.toFixed(2) + ' USD</span>' +
+                      '<span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700">' + escapeHtml(rep.prospectsCount || '0') + ' prospectos</span>' +
+                      '</div></div>' +
+                      '<div class="space-y-2.5">' +
+                      '<div class="flex gap-2">' +
+                      '<button type="button" onclick="editReport(' + rep.id + ')" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl text-sm font-bold">✎ Editar</button>' +
+                      '<button type="button" onclick="deleteReport(' + rep.id + ')" class="flex-1 bg-red-50 hover:bg-red-100 text-red-600 py-2.5 rounded-xl text-sm font-bold">🗑 Eliminar</button>' +
+                      '</div>' +
+                      '<button type="button" onclick="generatePdfForReport(' + rep.id + ')" class="w-full relative bg-gradient-to-b from-blue-500 to-blue-700 text-white font-bold py-3 rounded-xl shadow-[0_4px_0_#1d4ed8,0_8px_12px_rgba(0,0,0,0.2)] active:translate-y-[2px] transition-all overflow-hidden flex items-center justify-center gap-2">' +
+                      '<div class="absolute top-0 left-0 w-full h-1/3 bg-white/20 rounded-t-xl"></div>📄 Generar PDF</button></div></div>';
+            });
+            html += '</div>';
+          }
+          html += '</main>';
+        }
+      }
+
+      root.innerHTML = html;
+    }
+
+    render();
+    if (getScriptUrl()) {
+      fetchSharedReports(true);
+    }
+  </script>
+</body>
+</html>
